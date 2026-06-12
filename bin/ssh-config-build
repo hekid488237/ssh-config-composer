@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../lib/compose.sh
+source "${SCRIPT_DIR}/../lib/compose.sh"
+
+usage() {
+  cat <<'USAGE'
+Usage: ssh-config-build [options]
+
+Compose an OpenSSH client configuration from ordered fragments.
+
+Options:
+  --manifest PATH   TOML manifest (default: config/compose.toml)
+  --output PATH     output path; overrides the manifest value
+  --check           report drift and exit 1 without writing
+  --list            print fragment paths in manifest order
+  -h, --help        show this help
+USAGE
+}
+
+die() {
+  printf 'ssh-config-build: %s\n' "$*" >&2
+  exit 1
+}
+
+main() {
+  local manifest="config/compose.toml"
+  local output=""
+  local check=0
+  local list=0
+
+  while (($# > 0)); do
+    case "$1" in
+      --manifest)
+        (($# >= 2)) || die "--manifest requires a path"
+        manifest=$2
+        shift 2
+        ;;
+      --output)
+        (($# >= 2)) || die "--output requires a path"
+        output=$2
+        shift 2
+        ;;
+      --check)
+        check=1
+        shift
+        ;;
+      --list)
+        list=1
+        shift
+        ;;
+      -h|--help)
+        usage
+        return 0
+        ;;
+      *)
+        die "unknown argument: $1"
+        ;;
+    esac
+  done
+
+  [[ -f "$manifest" ]] || die "manifest not found: $manifest"
+
+  if [[ -z "$output" ]]; then
+    output=$(manifest_output "$manifest") || die "manifest has no output value"
+  fi
+
+  local -a fragments=()
+  mapfile -t fragments < <(manifest_fragments "$manifest")
+  ((${#fragments[@]} > 0)) || die "manifest lists no fragments"
+
+  if ((list)); then
+    printf '%s\n' "${fragments[@]}"
+    return 0
+  fi
+
+  local fragment
+  for fragment in "${fragments[@]}"; do
+    [[ -f "$fragment" ]] || die "fragment not found: $fragment"
+  done
+
+  local output_dir
+  output_dir=$(dirname -- "$output")
+  mkdir -p -- "$output_dir"
+
+  local tmp
+  tmp=$(mktemp "${output}.tmp.XXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+
+  compose_config "$tmp" "${fragments[@]}"
+
+  local line_count
+  line_count=$(wc -l < "$tmp")
+
+  if ((check)); then
+    if [[ -f "$output" ]] && cmp -s -- "$tmp" "$output"; then
+      rm -f -- "$tmp"
+      trap - EXIT
+      return 0
+    fi
+    if [[ -f "$output" ]]; then
+      diff -u -- "$output" "$tmp" || true
+    else
+      printf 'missing output: %s\n' "$output" >&2
+      diff -u -- /dev/null "$tmp" || true
+    fi
+    rm -f -- "$tmp"
+    trap - EXIT
+    return 1
+  fi
+
+  if [[ -f "$output" ]] && cmp -s -- "$tmp" "$output"; then
+    rm -f -- "$tmp"
+    trap - EXIT
+    printf 'unchanged %s (%d fragments)\n' "$output" "${#fragments[@]}"
+    return 0
+  fi
+
+  mv -- "$tmp" "$output"
+  trap - EXIT
+  printf 'wrote %s (%d fragments, %d lines)\n' "$output" "${#fragments[@]}" "$line_count"
+}
+
+main "$@"
