@@ -1,0 +1,6 @@
+# Ordered fragments for the default SSH client configuration.
+output = "build/ssh_config"
+fragments = [
+  "fragments/00-base.conf",
+  "fragments/10-work.conf",
+]
