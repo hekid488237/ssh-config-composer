@@ -76,6 +76,21 @@ listed=$("$ROOT/bin/ssh-config-build" --manifest compose.toml --list)
 expected=$'fragments/10-second.conf\nfragments/00-first.conf'
 check "list prints manifest order" test "$listed" = "$expected"
 
+cat > "$tmpdir/missing.toml" <<'EOF'
+output = "build/missing_config"
+fragments = [
+  "fragments/10-second.conf",
+  "fragments/99-missing.conf",
+]
+EOF
+if "$ROOT/bin/ssh-config-build" --manifest missing.toml >/dev/null 2>&1; then
+  printf 'not ok - missing fragment fails\n' >&2
+  failures=$((failures + 1))
+else
+  printf 'ok - missing fragment fails\n'
+fi
+check "missing fragment does not create output" test ! -f build/missing_config
+
 if ((failures > 0)); then
   printf '%d test(s) failed\n' "$failures" >&2
   exit 1
